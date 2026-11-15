@@ -4,8 +4,8 @@ set -e
 if [ ! -d "alembic" ]; then
     alembic init alembic
 fi
-python3 ./scripts/create_tables.py
-alembic stamp head
+# Banco novo: create_all + stamp head. Banco existente: alembic upgrade head (ver scripts/prepare_db.py)
+python3 ./scripts/prepare_db.py
 # O admin inicial é criado no startup da API (main.py:_seed_admin), que valida a força da senha
 # e aceita ADMIN_SEED_PASSWORD vazia; scripts/seed.py fica só para uso manual
 RELOAD_FLAG=""

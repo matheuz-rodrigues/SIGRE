@@ -437,7 +437,9 @@ def test_cors_allows_configured_origin_with_credentials(client):
     })
     assert resp.headers["access-control-allow-origin"] == origin
     assert resp.headers["access-control-allow-credentials"] == "true"
-    assert resp.headers.get("vary") == "Origin"
+    # Starlette 1.x também lista os cabeçalhos Access-Control-Request-* no Vary do preflight
+    vary = [v.strip() for v in resp.headers.get("vary", "").split(",")]
+    assert "Origin" in vary
 
 
 def test_production_requires_secure_cookies():
