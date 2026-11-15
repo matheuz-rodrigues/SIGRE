@@ -1,0 +1,9 @@
+[Unit]
+Description=Backup diário do SIGRA às 02:00 (hora de Belém)
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 America/Belem
+Persistent=true
+
+[Install]
+WantedBy=timers.target

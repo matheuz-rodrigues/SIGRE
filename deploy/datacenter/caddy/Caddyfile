@@ -1,0 +1,41 @@
+# TLS automático (Let's Encrypt, HTTP-01 na 80 ou TLS-ALPN-01 na 443) e redirecionamento HTTP → HTTPS.
+# Se a DSPD bloquear a 80, a validação segue pela 443. Sem nenhuma das duas, usar um certificado da UEPA:
+#   tls /data/certs/sigra.crt /data/certs/sigra.key
+# Os nomes sigra-<env>-front/api são aliases dos containers nas redes de borda (app/compose.yml).
+{
+	email {$ACME_EMAIL}
+	# Sem painel administrativo do Caddy
+	admin off
+}
+
+(comum) {
+	encode zstd gzip
+	header {
+		-Server
+		-Via
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+{$SIGRA_DOMAIN} {
+	import comum
+	reverse_proxy sigra-prod-front:80
+}
+
+api.{$SIGRA_DOMAIN} {
+	import comum
+	reverse_proxy sigra-prod-api:8000
+}
+
+hml.{$SIGRA_DOMAIN} {
+	import comum
+	reverse_proxy sigra-hml-front:80
+}
+
+api.hml.{$SIGRA_DOMAIN} {
+	import comum
+	reverse_proxy sigra-hml-api:8000
+}

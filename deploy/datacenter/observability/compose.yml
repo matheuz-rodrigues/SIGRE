@@ -1,0 +1,83 @@
+# Logs e alertas: Alloy coleta, Loki guarda e Grafana alerta por e-mail.
+# O Grafana fica só no loopback: ssh -L 3000:127.0.0.1:3000 <usuario>@<vm> e abra http://localhost:3000
+#
+# /etc/sigra/grafana.env (root, chmod 600):
+#   GF_SECURITY_ADMIN_PASSWORD, GF_SMTP_HOST (host:porta do relay), GF_SMTP_USER, GF_SMTP_PASSWORD,
+#   GF_SMTP_FROM_ADDRESS, ALERT_EMAILS (destinos separados por ";")
+name: sigra-obs
+
+services:
+  loki:
+    image: grafana/loki:3.7.9
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    networks:
+      - obs
+    cpus: 0.5
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+
+  alloy:
+    image: grafana/alloy:v1.21.2
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=127.0.0.1:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - alloy_data:/var/lib/alloy/data
+      # Leitura dos logs dos containers. Acesso ao socket do Docker equivale a root: este container não
+      # tem portas nem fica na rede de borda
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Journal do host, para o resultado do backup (sigra-backup.service)
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    depends_on:
+      - loki
+    networks:
+      - obs
+    cpus: 0.5
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:13.2.5
+    restart: unless-stopped
+    env_file:
+      - ${GRAFANA_ENV_FILE:-/etc/sigra/grafana.env}
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_STARTTLS_POLICY: MandatoryStartTLS
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      # Só loopback: acesso por túnel SSH
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - loki
+    networks:
+      - obs
+    cpus: 0.5
+    mem_limit: 384m
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  obs: {}
+
+volumes:
+  loki_data:
+  alloy_data:
+  grafana_data:

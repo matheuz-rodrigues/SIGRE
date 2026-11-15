@@ -1,0 +1,12 @@
+[Unit]
+Description=Backup do banco de prod do SIGRA (pg_dump + restic)
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sigra-backup
+Environment=SIGRA_LIB=/usr/local/lib/sigra/backup-lib.sh
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true

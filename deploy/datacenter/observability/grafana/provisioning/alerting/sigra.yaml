@@ -1,0 +1,153 @@
+# Alertas do docs/SEGURANCA.md ("Alertas sugeridos") e do backup diário, enviados por e-mail pelo relay da DSPD.
+# Em arquivos de provisionamento o Grafana expande $VAR (ALERT_EMAILS); $$ vira um $ literal (templates).
+# As regras valem para prod e hml (rótulo project); um teste em hml dispara o alerta com project=sigra-hml.
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: equipe-sigra
+    receivers:
+      - uid: equipe-sigra-email
+        type: email
+        settings:
+          addresses: $ALERT_EMAILS
+          singleEmail: true
+
+policies:
+  - orgId: 1
+    receiver: equipe-sigra
+    group_by: ["grafana_folder", "alertname", "project"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+
+groups:
+  - orgId: 1
+    name: sigra-seguranca
+    folder: SIGRA
+    interval: 1m
+    rules:
+      - uid: sigra-login-falhas
+        title: Pico de falhas de login
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum by (project) (count_over_time({project=~"sigra-(prod|hml)", service="api"} | json | message="auth.login.failure" [5m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [30] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: { severity: warning }
+        annotations:
+          summary: "Mais de 30 falhas de login em 5 minutos ({{ $$labels.project }}): possível força bruta"
+          description: "Consulte auth_events por IP (docs/SEGURANCA.md) e os bloqueios aplicados."
+
+      - uid: sigra-bloqueios
+        title: Contas ou IPs bloqueados
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum by (project) (count_over_time({project=~"sigra-(prod|hml)", service="api"} | json | message=~"auth\\..*\\.locked" [10m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: { severity: warning }
+        annotations:
+          summary: "Bloqueio por excesso de tentativas ({{ $$labels.project }})"
+
+      - uid: sigra-refresh-reuse
+        title: Refresh token reutilizado
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum by (project) (count_over_time({project=~"sigra-(prod|hml)", service="api"} | json | message="auth.refresh.reuse" [10m]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: { severity: critical }
+        annotations:
+          summary: "Refresh token reapresentado ({{ $$labels.project }}): provável roubo de sessão"
+          description: "Todas as sessões do usuário já foram encerradas. Verifique user_id no log e o IP em auth_events."
+
+  - orgId: 1
+    name: sigra-operacao
+    folder: SIGRA
+    interval: 5m
+    rules:
+      - uid: sigra-backup
+        title: Backup diário sem sucesso
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 93600, to: 0 }
+            datasourceUid: loki
+            model:
+              refId: A
+              queryType: instant
+              expr: 'sum(count_over_time({service="backup"} |= "BACKUP_OK" [26h]))'
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        # Sem nenhuma linha BACKUP_OK em 26 h a consulta volta vazia: isso também é falha
+        noDataState: Alerting
+        execErrState: Error
+        for: 0s
+        labels: { severity: critical }
+        annotations:
+          summary: "Nenhum backup do banco de prod concluído nas últimas 26 horas"
+          description: "journalctl -u sigra-backup.service na VM; runbook em deploy/datacenter/README.md."
