@@ -1,4 +1,4 @@
-"""Logs em JSON no stdout, prontos para coleta centralizada (Loki, CloudWatch etc.)."""
+"""Logs em JSON no stdout, coletados pelo Alloy e enviados ao Loki (deploy/datacenter/observability)."""
 import json
 import logging
 import sys

@@ -37,7 +37,8 @@ class Settings(BaseSettings):
 	COOKIE_SECURE: bool = True
 
 	# Path do cookie de refresh token: o caminho de /auth como o navegador o vê.
-	# Atrás de um proxy que publica a API em /api (ex.: CloudFront), usar /api/auth.
+	# Com a API num subdomínio próprio (api.sigra.uepa.br), fica /auth. Se um proxy publicar a API
+	# sob um prefixo (ex.: /api), usar /api/auth.
 	REFRESH_COOKIE_PATH: str = "/auth"
 
 	# Origens do front-end autorizadas (CORS e verificação de Origin no CSRF).

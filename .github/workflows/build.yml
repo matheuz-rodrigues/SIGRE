@@ -1,0 +1,143 @@
+name: Build
+
+# Publica as imagens no GHCR para o deploy no Data Center (deploy/datacenter/bin/sigra-deploy).
+# Só commits da main que passaram no CI geram imagem. A tag é sha-<commit>; o deploy usa o digest.
+#
+# Variáveis do repositório (Settings → Secrets and variables → Actions → Variables), embutidas no build do front:
+#   HML_VITE_API_URL, HML_VITE_TURNSTILE_SITE_KEY, HML_VITE_CADASTRO_PUBLICO
+#   PROD_VITE_API_URL, PROD_VITE_TURNSTILE_SITE_KEY, PROD_VITE_CADASTRO_PUBLICO
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  TRIVY_VERSION: v0.76.1
+
+jobs:
+  images:
+    name: Imagem ${{ matrix.image }}
+    # workflow_run: só push na main deste repositório (um PR de fork com branch "main" também casaria o filtro)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: sigra-api
+            context: backend
+            env_prefix: ""
+          - image: sigra-front-hml
+            context: frontend
+            env_prefix: HML
+          - image: sigra-front-prod
+            context: frontend
+            env_prefix: PROD
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - name: Nome da imagem
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: echo "IMAGE_REF=ghcr.io/${OWNER,,}/${IMAGE}:sha-${SHA}" >> "$GITHUB_ENV"
+
+      - name: Build args do front
+        if: matrix.context == 'frontend'
+        env:
+          PREFIX: ${{ matrix.env_prefix }}
+          HML_VITE_API_URL: ${{ vars.HML_VITE_API_URL }}
+          HML_VITE_TURNSTILE_SITE_KEY: ${{ vars.HML_VITE_TURNSTILE_SITE_KEY }}
+          HML_VITE_CADASTRO_PUBLICO: ${{ vars.HML_VITE_CADASTRO_PUBLICO }}
+          PROD_VITE_API_URL: ${{ vars.PROD_VITE_API_URL }}
+          PROD_VITE_TURNSTILE_SITE_KEY: ${{ vars.PROD_VITE_TURNSTILE_SITE_KEY }}
+          PROD_VITE_CADASTRO_PUBLICO: ${{ vars.PROD_VITE_CADASTRO_PUBLICO }}
+        run: |
+          # Escolha no shell: com "a && b || c" uma variável de hml vazia cairia no valor de prod
+          api_var="${PREFIX}_VITE_API_URL"; key_var="${PREFIX}_VITE_TURNSTILE_SITE_KEY"; cad_var="${PREFIX}_VITE_CADASTRO_PUBLICO"
+          API_URL="${!api_var}"; SITE_KEY="${!key_var}"; CADASTRO="${!cad_var}"
+          if [[ "$API_URL" != https://* ]]; then
+            echo "::error::Defina a variável ${api_var} (https://...) no repositório"
+            exit 1
+          fi
+          {
+            echo "BUILD_ARGS<<EOF"
+            echo "VITE_API_URL=$API_URL"
+            echo "VITE_TURNSTILE_SITE_KEY=$SITE_KEY"
+            echo "VITE_CADASTRO_PUBLICO=${CADASTRO:-true}"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          build-args: ${{ env.BUILD_ARGS }}
+          tags: ${{ env.IMAGE_REF }}
+          load: true
+          push: false
+          provenance: false
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SHA }}
+
+      - name: Trivy (CRITICAL e HIGH com correção bloqueiam)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: ${{ env.IMAGE_REF }}
+          format: table
+          output: trivy-${{ matrix.image }}.txt
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Anexar relatório do Trivy
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-${{ matrix.image }}
+          path: trivy-${{ matrix.image }}.txt
+          if-no-files-found: warn
+
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push e digest
+        run: |
+          docker push "$IMAGE_REF"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_REF")
+          {
+            echo "### ${{ matrix.image }}"
+            echo ""
+            echo "- Tag: \`$IMAGE_REF\`"
+            echo "- Digest: \`$DIGEST\`"
+            echo "- Trivy: artifact \`trivy-${{ matrix.image }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
