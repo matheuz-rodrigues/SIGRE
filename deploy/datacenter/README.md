@@ -217,8 +217,21 @@ C="docker compose -p sigra-prod -f $REL/app/compose.yml --env-file /srv/sigra/pr
    `sudo $C exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < $REL/migration/pos-restauracao.sql`
 6. Migrations até a head: `sudo $C run --rm --no-deps api python scripts/prepare_db.py`
    (deve mostrar `Revisão c1d2e3f4a5b6 -> <head>`).
-7. Reservas gravadas com +3 h (bug B3): `sudo $C run --rm --no-deps api python scripts/corrigir_fuso_reservas.py`
-   só lista as candidatas. Revisar com o time e aplicar com `--ids <ids> --aplicar`.
+7. Reservas gravadas com +3 h (bug B3). Primeiro só listar as candidatas e revisar com o time:
+   ```bash
+   sudo $C run --rm --no-deps -T api python scripts/corrigir_fuso_reservas.py
+   ```
+   Depois aplicar e anexar ao `releases.log` a linha de registro (quem rodou e em quais ids). Ela precisa ser
+   anexada do host, porque o container é apagado ao sair:
+   ```bash
+   sudo $C run --rm --no-deps api python scripts/corrigir_fuso_reservas.py \
+     --ids <ids> --aplicar --responsavel "$USER" | tee /tmp/fuso.out
+   grep '^REGISTRO' /tmp/fuso.out | cut -f2- | sudo tee -a /srv/sigra/prod/releases.log && rm /tmp/fuso.out
+   sudo $C run --rm --no-deps api python scripts/corrigir_fuso_reservas.py --relatorio
+   ```
+   Cole a saída do `--relatorio` na issue da migração (só ids, horários e responsável, sem dados pessoais).
+   Repetir o comando com os mesmos ids não recua o horário de novo: as já corrigidas ficam marcadas na
+   tabela `correcao_fuso_reservas` e são puladas. Se cair no meio, rode de novo.
 8. Subir tudo: `sudo sigra-deploy prod <sha>` (o hml precisa estar saudável no mesmo commit).
 9. Rodar `contagens.sql` de novo, comparar com as do RDS e apagar o dump: `sudo shred -u /srv/sigra/migracao/sigra-rds.dump`.
 10. Trocar a senha do admin migrado pelo painel e confirmar que o código de MFA chega em

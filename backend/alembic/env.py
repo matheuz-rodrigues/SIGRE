@@ -21,6 +21,13 @@ else:
 
 target_metadata = Base.metadata
 
+# Tabelas criadas fora dos modelos, que o autogenerate não deve propor apagar
+_TABELAS_FORA_DOS_MODELOS = {"correcao_fuso_reservas"}  # scripts/corrigir_fuso_reservas.py
+
+
+def include_object(object, name, type_, reflected, compare_to):
+    return not (type_ == "table" and name in _TABELAS_FORA_DOS_MODELOS)
+
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode.
@@ -34,6 +41,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
+        include_object=include_object,
     )
 
     with context.begin_transaction():
@@ -57,6 +65,7 @@ def run_migrations_online() -> None:
             connection=connection, 
             target_metadata=target_metadata,
             compare_type=True,
+            include_object=include_object,
         )
 
         with context.begin_transaction():
