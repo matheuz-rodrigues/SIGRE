@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM node:20-alpine AS build
+FROM node:22.23.3-alpine3.24 AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -14,7 +14,10 @@ ENV VITE_API_URL=$VITE_API_URL \
 RUN npm run build
 
 # Stage 2: Serve
-FROM nginx:alpine
+# 1.30.6: correção de segurança do nginx (CVE-2026-15176 e outras), exceção à regra de duas semanas
+FROM nginx:1.30.6-alpine
+# A imagem base é fixada por versão; as correções de segurança do Alpine entram a cada build
+RUN apk upgrade --no-cache
 # Defaults do template de cabeçalhos (sobrescreva no docker-compose)
 ENV API_ORIGIN="" \
     CSP_HEADER_NAME=Content-Security-Policy-Report-Only

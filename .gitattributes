@@ -1,0 +1,4 @@
+# Arquivos executados no Linux (VM, containers, CI) sempre com LF, mesmo em checkout no Windows
+*.sh text eol=lf
+deploy/datacenter/** text eol=lf
+backend/scripts/init.sh text eol=lf

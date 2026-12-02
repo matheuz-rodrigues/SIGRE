@@ -10,12 +10,12 @@ ambiente de implantação faz parte do item 10 do plano de providências.
 | Item do relatório | O que foi feito | Onde | Pendente fora do repositório |
 |---|---|---|---|
 | Atualizar a biblioteca de autenticação | `python-jose` trocado por `PyJWT`. Algoritmo fixo (HS256), `exp`, `nbf`, `iat`, `iss`, `aud` e `jti` obrigatórios, tipo do token (`access` × `mfa`). Access token de 15 min | `backend/app/services/auth/security.py` | — |
-| Exigir conexão segura | `OAUTHLIB_INSECURE_TRANSPORT` só em `ENV=development` com redirect `http://localhost`. Cookies `Secure` em produção. A API não sobe em produção com origens `http://` ou redirect do Google sem HTTPS. HSTS na API e no nginx | `backend/app/main.py`, `backend/app/config.py` | TLS e redirecionamento HTTP→HTTPS no proxy do Data Center |
+| Exigir conexão segura | `OAUTHLIB_INSECURE_TRANSPORT` só em `ENV=development` com redirect `http://localhost`. Cookies `Secure` em produção. A API não sobe em produção com origens `http://` ou redirect do Google sem HTTPS. HSTS na API e no nginx | `backend/app/main.py`, `backend/app/config.py` | TLS (Let's Encrypt) e redirecionamento HTTP→HTTPS no Caddy da VM do Data Center (`deploy/datacenter/caddy`) |
 | Proteger o cadastro | Cadastro nunca cria admin, sempre fica `pendente`, só aceita e-mails `@uepa.br`/`@aluno.uepa.br` (aluno exige `@aluno.uepa.br`), Turnstile verificado no servidor, limite por IP e flag para desligar | `backend/app/services/auth/auth_service.py` | Decisão da gestão sobre manter o cadastro público |
 | Proteger o acesso às contas | Bloqueio progressivo por conta (5 falhas → 30 s, dobrando até 15 min) e por IP (20 falhas/15 min), resposta 429 com `Retry-After`. MFA obrigatório para admin e técnico por código de 6 dígitos enviado ao e-mail da conta (uso único, 10 min, máx. 5 tentativas) | `backend/app/services/auth/rate_limit.py`, `backend/app/services/auth/mfa.py` | — |
-| Cabeçalhos de segurança HTTP | API: CSP `default-src 'none'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, HSTS. Front (nginx): CSP em Report-Only por padrão, demais cabeçalhos ativos | `backend/app/middleware/security_headers.py`, `frontend/nginx.conf.template` | Trocar `CSP_HEADER_NAME` para `Content-Security-Policy` após validar no ambiente; se o front continuar no CloudFront, configurar uma *response headers policy* equivalente |
-| Credenciais e exposição de serviços | Removidos `admin456` e `user/password` dos exemplos e da migração de seed. Segredos fracos ou padrão impedem a subida em produção. `/docs`, `/redoc` e `/openapi.json` desligados em produção. CORS por lista de origens. Usuário comum não altera o próprio papel/status | `.env.example`, `backend/app/config.py`, `backend/app/routers/users.py` | Rotacionar segredos já usados (abaixo); banco sem porta publicada e acessível só pela rede interna |
-| Monitoramento e validação | Eventos de login, MFA e cadastro na tabela `auth_events` e em log JSON (`sigra.audit`). Toda requisição que altera dados é registrada com usuário, rota e status | `backend/app/middleware/audit.py`, `backend/app/logging_config.py` | Coletar o stdout dos containers (Loki/CloudWatch), criar os alertas abaixo, revisar segmentação de rede e executar os testes autorizados |
+| Cabeçalhos de segurança HTTP | API: CSP `default-src 'none'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, HSTS. Front (nginx): CSP em Report-Only por padrão, demais cabeçalhos ativos | `backend/app/middleware/security_headers.py`, `frontend/nginx.conf.template` | Trocar `CSP_HEADER_NAME` para `Content-Security-Policy` após validar no ambiente |
+| Credenciais e exposição de serviços | Removidos `admin456` e `user/password` dos exemplos e da migração de seed. Segredos fracos ou padrão impedem a subida em produção. `/docs`, `/redoc` e `/openapi.json` desligados em produção. CORS por lista de origens. Usuário comum não altera o próprio papel/status | `.env.example`, `backend/app/config.py`, `backend/app/routers/users.py` | Rotacionar segredos já usados (abaixo); banco sem porta publicada e acessível só pela rede interna (`deploy/datacenter/app/compose.yml`) |
+| Monitoramento e validação | Eventos de login, MFA e cadastro na tabela `auth_events` e em log JSON (`sigra.audit`). Toda requisição que altera dados é registrada com usuário, rota e status | `backend/app/middleware/audit.py`, `backend/app/logging_config.py` | Coletar o stdout dos containers (Alloy → Loki), alertar pelo Grafana (`deploy/datacenter/observability`), revisar segmentação de rede e executar os testes autorizados |
 
 Outros ajustes encontrados na revisão do código:
 
@@ -57,6 +57,9 @@ Segunda rodada (branch `fix/ajustes-seguranca-dspd`):
   O `csrf_token` virou HttpOnly: o front recebe o valor no corpo da resposta e nunca lê `document.cookie`.
   `COOKIE_SECURE` (padrão `true`, obrigatório em produção) só deve ser desligado em desenvolvimento num navegador
   que recuse cookies `Secure` em `http://localhost`; Chrome e Firefox aceitam.
+  O cookie `refresh_token` usa `REFRESH_COOKIE_PATH` (padrão `/auth`). No Data Center a API tem subdomínio próprio
+  (`api.sigra.uepa.br`) e o valor fica `/auth`. Se a API for publicada sob um prefixo, como `/api`, o valor deve ser `/api/auth`; senão o navegador não envia o cookie ao
+  `/api/auth/refresh` e a sessão cai no reload e a cada 15 minutos.
 
 ## Fluxo de autenticação
 
@@ -70,7 +73,7 @@ Segunda rodada (branch `fix/ajustes-seguranca-dspd`):
 
 Requisito de implantação: front-end e API precisam ser *same-site* (mesmo domínio registrável, por exemplo
 `sigra.uepa.br` e `api.sigra.uepa.br`). Os cookies de autenticação usam `SameSite=Strict` e não são enviados em chamadas entre
-sites diferentes (por exemplo, front em `*.cloudfront.net` e API em outro domínio).
+sites diferentes (por exemplo, front e API em domínios registráveis diferentes).
 
 MFA por e-mail:
 - Escolhido no lugar do app autenticador (TOTP) porque o público do sistema tem baixa familiaridade com esses apps;
@@ -87,20 +90,8 @@ MFA por e-mail:
 
 A configuração é só por variáveis de ambiente (`SMTP_*`); trocar de provedor não exige mudar código.
 Para validar um servidor sem depender do login: `python scripts/test_smtp.py destino@exemplo.com`
-(no container: `docker exec -it sigra_backend python3 scripts/test_smtp.py destino@exemplo.com`).
-
-**Teste temporário na AWS (Amazon SES, `us-east-1`)**
-
-1. No SES, verifique a identidade do remetente. Enquanto a conta estiver em *sandbox*, verifique também cada
-   destinatário (ou peça a saída do sandbox).
-2. Em *SMTP settings*, gere as credenciais SMTP (são diferentes das chaves de acesso da AWS).
-3. Na task definition `sigra-prod-backend`: `SMTP_HOST=email-smtp.us-east-1.amazonaws.com`, `SMTP_PORT=587`,
-   `SMTP_STARTTLS=true`, `SMTP_FROM` com o remetente verificado; `SMTP_USER` e `SMTP_PASSWORD` como `secrets`
-   (Secrets Manager/SSM), não em `environment`.
-4. Não use remetente `@uepa.br` pelo SES: sem SPF/DKIM do domínio autorizando o SES, o e-mail cai no spam ou é
-   recusado (principalmente pelo `@aluno.uepa.br`).
-5. O `cd.yml` interrompe o deploy se a task definition não tiver `JWT_SECRET`, `SESSION_SECRET`, `CORS_ORIGINS`
-   ou `SMTP_HOST`.
+(na VM: `docker compose -p sigra-hml exec api python3 scripts/test_smtp.py destino@exemplo.com`).
+Em homologação o SMTP aponta para um Mailpit, que captura os e-mails sem entregá-los (`deploy/datacenter/mailpit`).
 
 **Implantação na DSPD**
 
@@ -132,10 +123,9 @@ Com `ENV=production`, a API recusa a subida quando `JWT_SECRET` ou `SESSION_SECR
 32 caracteres, quando os dois são iguais, sem `SMTP_HOST` (ou SMTP sem TLS), sem Turnstile com o cadastro ligado ou com
 origens sem HTTPS.
 
-No deploy da AWS (`.github/workflows/cd.yml`), a task definition `sigra-prod-backend` é reaproveitada: as
-variáveis obrigatórias acima precisam ser incluídas nela (de preferência como `secrets` do Secrets Manager/SSM)
-**antes** do merge, senão o container não sobe. O build do front lê `VITE_TURNSTILE_SITE_KEY` dos secrets do
-repositório e `VITE_CADASTRO_PUBLICO` das variables.
+No Data Center, cada ambiente tem o próprio `/srv/sigra/<ambiente>/.env` (`chmod 600`; modelos em
+`deploy/datacenter/app/*.env.example`). As variáveis `VITE_*` são embutidas na imagem do front pelo workflow
+`Build`, a partir das variáveis `HML_VITE_*` e `PROD_VITE_*` do repositório.
 
 ## Rotação de segredos
 
@@ -150,34 +140,36 @@ Execute em cada ambiente compartilhado ou de produção que já tenha usado valo
    `UPDATE refresh_tokens SET revoked_at = now() WHERE revoked_at IS NULL;`
 5. Se o admin inicial foi criado com senha de exemplo, troque a senha pelo painel e remova `ADMIN_SEED_PASSWORD` do ambiente.
 
-Na primeira implantação desta versão (o `init.sh` usa `create_all` + `alembic stamp`, então rode manualmente):
+Em banco existente, o `init.sh` aplica as migrations (`scripts/prepare_db.py` → `alembic upgrade head`), que criam
+`auth_events` e `mfa_codes`, removem `user_mfa`, convertem as datas de `refresh_tokens` para `timestamptz` e criam
+`alocacao.google_owner_id`. Antes do primeiro start desta versão num banco antigo (como o restaurado do RDS), rode
+(`deploy/datacenter/migration/pos-restauracao.sql`):
 
 ```sql
--- Refresh tokens antigos estavam em texto puro e não são mais aceitos (todos fazem login de novo).
--- A tabela é recriada com colunas de data com fuso no próximo start da API (create_all): reinicie a API depois
-DROP TABLE refresh_tokens;
+-- Refresh tokens antigos estavam em texto puro e não são mais aceitos (todos fazem login de novo)
+TRUNCATE refresh_tokens;
 -- O client secret do Google não fica mais no banco
 UPDATE google_credentials SET client_id = NULL, client_secret = NULL;
--- MFA por app autenticador substituído pelo código por e-mail (a tabela mfa_codes é criada no startup)
-DROP TABLE IF EXISTS user_mfa;
 ```
 
 ## Alertas sugeridos
 
-Os logs da API saem em JSON no stdout. Exemplos em LogQL (Loki), assumindo o rótulo `container="sigra_backend"`:
+Os logs da API saem em JSON no stdout. O Alloy marca cada linha com os rótulos `project` (`sigra-prod` ou
+`sigra-hml`) e `service` (`api`, `front`, `db`). As três primeiras regras estão provisionadas no Grafana
+(`deploy/datacenter/observability/grafana/provisioning/alerting/sigra.yaml`):
 
 ```logql
 # Pico de falhas de login (possível força bruta)
-sum(count_over_time({container="sigra_backend"} | json | message="auth.login.failure" [5m])) > 30
+sum(count_over_time({project="sigra-prod", service="api"} | json | message="auth.login.failure" [5m])) > 30
 
 # Contas ou IPs bloqueados
-sum(count_over_time({container="sigra_backend"} | json | message=~"auth\\..*\\.locked" [10m])) > 0
+sum(count_over_time({project="sigra-prod", service="api"} | json | message=~"auth\\..*\\.locked" [10m])) > 0
 
 # Refresh token reutilizado (provável roubo de sessão; todas as sessões do usuário foram encerradas)
-sum(count_over_time({container="sigra_backend"} | json | message="auth.refresh.reuse" [10m])) > 0
+sum(count_over_time({project="sigra-prod", service="api"} | json | message="auth.refresh.reuse" [10m])) > 0
 
 # Alterações em usuários (aprovação, exclusão, edição) para revisão periódica
-{container="sigra_backend"} | json | message="http.change" | path=~"/users/.*" | status < 400
+{project="sigra-prod", service="api"} | json | message="http.change" | path=~"/users/.*" | status < 400
 ```
 
 Os mesmos eventos estão em `auth_events` para consultas pontuais, por exemplo:
@@ -253,5 +245,5 @@ o token e o front; ver "Pontos para o time decidir".
 - O MFA por e-mail é tão forte quanto a conta de e-mail: quem tiver a senha do SIGRA e acesso ao e-mail do
   admin entra. Avaliar exigir MFA no e-mail institucional dos perfis administrativos.
 - A CSP do front usa `style-src 'unsafe-inline'` (sonner e Radix injetam `<style>`); o plano previa `style-src 'self'`.
-- A porta da API (`BACKEND_PORT`) é publicada em todas as interfaces no `docker-compose.prod.yml`; se o proxy
-  do Data Center estiver no mesmo host, publicar só em `127.0.0.1`.
+- Resolvido no Data Center: API, front e banco não publicam portas; só o Caddy expõe 80 e 443
+  (`deploy/datacenter/`).

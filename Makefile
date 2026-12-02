@@ -1,11 +1,12 @@
 # Variáveis
 DC_DEV = docker compose -f docker-compose.dev.yml
-DC_PROD = docker compose -f docker-compose.prod.yml
 
-.PHONY: dev prod down-dev down-prod logs-dev logs-prod clean reset shell-backend shell-db
+.PHONY: dev down-dev logs-dev clean reset shell-backend shell-db help
+
+# Produção e homologação rodam no Data Center: veja deploy/datacenter/README.md
 
 # --- Desenvolvimento ---
-dev: down-prod ## Sobe o ambiente de desenvolvimento (Hot-Reload)
+dev: ## Sobe o ambiente de desenvolvimento (Hot-Reload)
 	$(DC_DEV) up --build -d
 
 down-dev: ## Para o ambiente de desenvolvimento
@@ -14,20 +15,9 @@ down-dev: ## Para o ambiente de desenvolvimento
 logs-dev: ## Mostra os logs de desenvolvimento
 	$(DC_DEV) logs -f
 
-# --- Produção ---
-prod: down-dev ## Sobe o ambiente de produção (Build final/Nginx)
-	$(DC_PROD) up --build -d
-
-down-prod: ## Para o ambiente de produção
-	$(DC_PROD) down
-
-logs-prod: ## Mostra os logs de produção
-	$(DC_PROD) logs -f
-
 # --- Utilitários ---
-clean: ## Remove containers, redes e imagens locais
+clean: ## Remove containers, redes, volumes e imagens locais
 	$(DC_DEV) down -v --rmi local
-	$(DC_PROD) down -v --rmi local
 
 reset: clean dev ## Faz um reset completo e sobe em modo dev
 

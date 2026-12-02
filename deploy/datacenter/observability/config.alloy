@@ -1,0 +1,63 @@
+// Coleta os logs dos containers e o resultado do backup, e envia ao Loki.
+// Rótulos: project (sigra-prod, sigra-hml, sigra-edge...), service (api, front, db, caddy...) e level (API).
+
+discovery.docker "containers" {
+	host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+	targets = []
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+		target_label  = "project"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+}
+
+loki.source.docker "containers" {
+	host          = "unix:///var/run/docker.sock"
+	targets       = discovery.docker.containers.targets
+	relabel_rules = discovery.relabel.containers.rules
+	forward_to    = [loki.process.sigra.receiver]
+}
+
+// A API escreve JSON (backend/app/logging_config.py); o nível vira rótulo para filtrar no Grafana
+loki.process "sigra" {
+	stage.match {
+		selector = "{service=\"api\"}"
+
+		stage.json {
+			expressions = { level = "level" }
+		}
+
+		stage.labels {
+			values = { level = "" }
+		}
+	}
+
+	forward_to = [loki.write.local.receiver]
+}
+
+// Resultado do backup diário (backup/sigra-backup.sh imprime BACKUP_OK ou BACKUP_FALHOU)
+loki.source.journal "backup" {
+	matches    = "_SYSTEMD_UNIT=sigra-backup.service"
+	labels     = { project = "sigra-host", service = "backup" }
+	forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

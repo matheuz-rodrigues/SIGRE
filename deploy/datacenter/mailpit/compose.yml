@@ -1,0 +1,33 @@
+# Captura os e-mails de hml (inclusive os códigos de MFA) sem entregá-los.
+# A interface fica só no loopback da VM: ssh -L 8025:127.0.0.1:8025 <usuario>@<vm> e abra http://localhost:8025
+#
+# A API exige TLS no SMTP (ENV=production também em hml), então o Mailpit oferece STARTTLS com o certificado
+# gerado por gen-cert.sh em /srv/sigra/hml/certs.
+name: sigra-mailpit
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.32.0
+    restart: unless-stopped
+    environment:
+      MP_SMTP_TLS_CERT: /certs/mailpit.crt
+      MP_SMTP_TLS_KEY: /certs/mailpit.key
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+      MP_MAX_MESSAGES: "2000"
+    volumes:
+      - /srv/sigra/hml/certs:/certs:ro
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      hml-edge:
+        aliases:
+          - mailpit
+    cpus: 0.25
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  hml-edge:
+    name: sigra-hml-edge
+    external: true

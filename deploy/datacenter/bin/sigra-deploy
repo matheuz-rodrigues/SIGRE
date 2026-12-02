@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Deploy do SIGRA na VM do Data Center (sem runner do GitHub).
+# Instalado em /usr/local/sbin/sigra-deploy (root). Quem está no grupo sigra-deploy roda com sudo
+# (regra em /etc/sudoers.d/20-sigra-deploy) e não precisa estar no grupo docker.
+#
+#   sudo sigra-deploy hml  <commit>    implanta um commit da main em homologação
+#   sudo sigra-deploy prod <commit>    implanta em produção (o mesmo commit precisa estar saudável em hml)
+#   sudo sigra-deploy rollback <hml|prod>
+#   sudo sigra-deploy release <hml|prod> <commit>   só grava o release.env (migração do RDS, F6)
+#   sudo sigra-deploy infra <commit>   atualiza Caddy, observabilidade, Mailpit, backup e este script
+#   sudo sigra-deploy status
+#
+# A configuração (compose, Caddyfile...) sai do próprio commit (git archive), e as imagens são as do GHCR
+# com a tag sha-<commit>, fixadas pelo digest no release.env.
+set -Eeuo pipefail
+
+# Sobrescrevíveis só para testes locais: o sudo descarta variáveis de ambiente (env_reset)
+readonly REPO_URL="${SIGRA_REPO_URL:-https://github.com/matheuz-rodrigues/SIGRE.git}"
+readonly IMAGE_PREFIX="${SIGRA_IMAGE_PREFIX:-ghcr.io/matheuz-rodrigues}"
+readonly BASE=/srv/sigra
+readonly REPO_DIR=$BASE/repo
+readonly RELEASES=$BASE/releases
+readonly KEEP_PREDEPLOY=3
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+die() { log "ERRO: $*" >&2; exit 1; }
+
+usage() {
+	# Cabeçalho de comentários deste arquivo
+	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+	exit 2
+}
+
+require_root() {
+	[[ $EUID -eq 0 ]] || die "rode com sudo"
+}
+
+lock() {
+	exec 9>/run/lock/sigra-deploy.lock
+	flock -n 9 || die "outro sigra-deploy está rodando"
+}
+
+validate_env() {
+	[[ "$1" == "hml" || "$1" == "prod" ]] || die "ambiente deve ser hml ou prod"
+}
+
+# Busca a main e confere que o commit (SHA completo) faz parte dela
+validate_commit() {
+	local commit=$1
+	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "informe o SHA completo do commit (40 caracteres)"
+	if [[ ! -d "$REPO_DIR/.git" ]]; then
+		git clone --quiet --no-checkout "$REPO_URL" "$REPO_DIR"
+	fi
+	git -C "$REPO_DIR" fetch --quiet origin main
+	git -C "$REPO_DIR" merge-base --is-ancestor "$commit" origin/main 2>/dev/null \
+		|| die "o commit $commit não está na main"
+}
+
+# Extrai deploy/datacenter/ do commit para releases/<commit>
+extract_release() {
+	local commit=$1 dir=$RELEASES/$1
+	if [[ ! -f "$dir/.completo" ]]; then
+		rm -rf "$dir"
+		install -d -m 0755 "$dir"
+		git -C "$REPO_DIR" archive "$commit" deploy/datacenter | tar -x --strip-components=2 -C "$dir"
+		touch "$dir/.completo"
+	fi
+	echo "$dir"
+}
+
+# Baixa a imagem e devolve a referência por digest (repo@sha256:...)
+resolve_digest() {
+	local repo=$1 tag=$2 ref
+	docker pull --quiet "$repo:$tag" >/dev/null || die "imagem $repo:$tag não encontrada (o workflow Build terminou?)"
+	ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$tag" | grep -m1 "^$repo@") \
+		|| die "digest de $repo:$tag não encontrado"
+	echo "$ref"
+}
+
+release_value() {
+	local file=$1 key=$2
+	[[ -f "$file" ]] || return 0
+	sed -n "s/^${key}=//p" "$file" | tail -1
+}
+
+health_of() {
+	local project=$1 service=$2 id
+	id=$(docker ps -q --filter "label=com.docker.compose.project=$project" \
+		--filter "label=com.docker.compose.service=$service")
+	[[ -n "$id" ]] || { echo "ausente"; return; }
+	docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id"
+}
+
+compose_up() {
+	local env=$1 release_env=$2 dir
+	dir=$(release_value "$release_env" SIGRA_RELEASE_DIR)
+	docker compose -p "sigra-$env" -f "$dir/app/compose.yml" \
+		--env-file "$BASE/$env/.env" --env-file "$release_env" \
+		up -d --wait --wait-timeout 300 --remove-orphans
+}
+
+predeploy_dump() {
+	local dir=$BASE/prod/predeploy previous=$1 db
+	db=$(docker ps -q --filter label=com.docker.compose.project=sigra-prod \
+		--filter label=com.docker.compose.service=db)
+	[[ -n "$db" ]] || { log "Sem banco de prod rodando: dump pré-deploy pulado"; return 0; }
+	install -d -m 0700 "$dir"
+	local out
+	out="$dir/$(date +%Y%m%d-%H%M%S)-${previous:-inicial}.dump"
+	log "Dump pré-deploy de prod em $out"
+	# shellcheck disable=SC2016  # variáveis expandidas dentro do container
+	docker exec "$db" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$out"
+	# Mantém só os últimos
+	find "$dir" -maxdepth 1 -name '*.dump' -printf '%T@ %p\n' | sort -rn | tail -n +$((KEEP_PREDEPLOY + 1)) \
+		| cut -d' ' -f2- | xargs -r rm -f
+}
+
+record() {
+	local env=$1 commit=$2 result=$3
+	printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "${SUDO_USER:-root}" "$commit" "$result" >>"$BASE/$env/releases.log"
+}
+
+cmd_deploy() {
+	local env=$1 commit=$2 only_release=${3:-false}
+	validate_env "$env"
+	validate_commit "$commit"
+	[[ -f "$BASE/$env/.env" ]] || die "$BASE/$env/.env não existe (modelo em app/$env.env.example)"
+
+	local current previous_commit
+	current=$BASE/$env/release.env
+	previous_commit=$(release_value "$current" SIGRA_COMMIT)
+
+	if [[ "$env" == "prod" ]]; then
+		local hml_commit
+		hml_commit=$(release_value "$BASE/hml/release.env" SIGRA_COMMIT)
+		[[ "$hml_commit" == "$commit" ]] || die "prod só aceita o commit que está em hml (hml: ${hml_commit:-nenhum})"
+		[[ $(health_of sigra-hml api) == healthy && $(health_of sigra-hml front) == healthy ]] \
+			|| die "hml não está saudável neste commit"
+	fi
+
+	local dir api_image front_image
+	dir=$(extract_release "$commit")
+	log "Resolvendo imagens de sha-$commit"
+	api_image=$(resolve_digest "$IMAGE_PREFIX/sigra-api" "sha-$commit")
+	front_image=$(resolve_digest "$IMAGE_PREFIX/sigra-front-$env" "sha-$commit")
+
+	if [[ "$env" == "prod" && "$only_release" == false ]]; then
+		predeploy_dump "$previous_commit"
+	fi
+
+	local next=$BASE/$env/release.env.next
+	cat >"$next" <<EOF
+SIGRA_ENV=$env
+SIGRA_ENV_FILE=$BASE/$env/.env
+SIGRA_COMMIT=$commit
+SIGRA_RELEASE_DIR=$dir
+API_IMAGE=$api_image
+FRONT_IMAGE=$front_image
+EOF
+	chmod 0644 "$next"
+
+	[[ -f "$current" ]] && cp -p "$current" "$BASE/$env/release.env.prev"
+	mv "$next" "$current"
+
+	if [[ "$only_release" == true ]]; then
+		record "$env" "$commit" release-sem-subir
+		log "release.env de sigra-$env gravado em $commit; nada foi iniciado"
+		return 0
+	fi
+
+	log "Subindo sigra-$env em $commit"
+	if compose_up "$env" "$current"; then
+		record "$env" "$commit" ok
+		log "sigra-$env saudável em $commit"
+		return 0
+	fi
+
+	record "$env" "$commit" falhou
+	if [[ -f "$BASE/$env/release.env.prev" ]]; then
+		log "Falhou: voltando para ${previous_commit}"
+		cp -p "$BASE/$env/release.env.prev" "$current"
+		compose_up "$env" "$current" && record "$env" "$previous_commit" rollback-automatico
+		log "Se uma migration já tinha sido aplicada, veja 'Rollback com migration' no README"
+	fi
+	die "deploy de $commit em sigra-$env falhou"
+}
+
+cmd_rollback() {
+	local env=$1
+	validate_env "$env"
+	local current=$BASE/$env/release.env prev=$BASE/$env/release.env.prev
+	[[ -f "$prev" ]] || die "não há release anterior em $prev"
+	local back
+	back=$(release_value "$prev" SIGRA_COMMIT)
+	cp -p "$current" "$BASE/$env/release.env.tmp"
+	cp -p "$prev" "$current"
+	mv "$BASE/$env/release.env.tmp" "$prev"
+	log "Voltando sigra-$env para $back"
+	compose_up "$env" "$current" || die "rollback falhou"
+	record "$env" "$back" rollback
+}
+
+cmd_infra() {
+	local commit=$1
+	validate_commit "$commit"
+	local dir
+	dir=$(extract_release "$commit")
+
+	log "Caddy"
+	docker compose -p sigra-edge -f "$dir/caddy/compose.yml" --env-file /etc/sigra/edge.env up -d --wait
+	log "Observabilidade"
+	docker compose -p sigra-obs -f "$dir/observability/compose.yml" up -d
+	log "Mailpit (hml)"
+	docker compose -p sigra-mailpit -f "$dir/mailpit/compose.yml" up -d
+
+	log "Backup"
+	install -d -m 0755 /usr/local/lib/sigra
+	install -m 0644 "$dir/backup/lib.sh" /usr/local/lib/sigra/backup-lib.sh
+	install -m 0755 "$dir/backup/sigra-backup.sh" /usr/local/sbin/sigra-backup
+	install -m 0644 "$dir/backup/sigra-backup.service" "$dir/backup/sigra-backup.timer" /etc/systemd/system/
+	systemctl daemon-reload
+	systemctl enable --now sigra-backup.timer
+
+	printf '%s\t%s\t%s\t%s\n' "$(date -Is)" "${SUDO_USER:-root}" "$commit" infra >>"$BASE/infra.log"
+
+	# Por último: substitui este script (o bash já leu a função main inteira)
+	install -m 0755 "$dir/bin/sigra-deploy" /usr/local/sbin/sigra-deploy
+	log "Infra atualizada em $commit"
+}
+
+cmd_status() {
+	local env
+	for env in prod hml; do
+		printf '%-5s commit=%s  api=%s  front=%s  db=%s\n' "$env" \
+			"$(release_value "$BASE/$env/release.env" SIGRA_COMMIT)" \
+			"$(health_of "sigra-$env" api)" "$(health_of "sigra-$env" front)" "$(health_of "sigra-$env" db)"
+	done
+	printf 'caddy %s\n' "$(health_of sigra-edge caddy)"
+}
+
+main() {
+	[[ $# -ge 1 ]] || usage
+	case "$1" in
+	status) cmd_status ;;
+	hml | prod)
+		[[ $# -eq 2 ]] || usage
+		require_root; lock; cmd_deploy "$1" "$2" ;;
+	release)
+		[[ $# -eq 3 ]] || usage
+		require_root; lock; cmd_deploy "$2" "$3" true ;;
+	rollback)
+		[[ $# -eq 2 ]] || usage
+		require_root; lock; cmd_rollback "$2" ;;
+	infra)
+		[[ $# -eq 2 ]] || usage
+		require_root; lock; cmd_infra "$2" ;;
+	*) usage ;;
+	esac
+}
+
+main "$@"
+exit $?

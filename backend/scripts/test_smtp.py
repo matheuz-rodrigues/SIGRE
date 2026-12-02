@@ -1,11 +1,12 @@
 """
 Envia um e-mail de teste com a configuração SMTP do ambiente (SMTP_HOST, SMTP_PORT, ...).
 
-Serve para validar o servidor de e-mail (Amazon SES, DSPD) antes de depender dele no login com MFA.
+Serve para validar o relay de e-mail da DSPD antes de depender dele no login com MFA.
 
 Uso:
     python scripts/test_smtp.py destino@uepa.br
-    docker exec -it sigra_backend python3 scripts/test_smtp.py destino@uepa.br
+    docker exec -it sigra_backend python3 scripts/test_smtp.py destino@uepa.br        # dev
+    docker compose -p sigra-hml exec api python3 scripts/test_smtp.py destino@uepa.br  # VM do Data Center
 """
 
 import os

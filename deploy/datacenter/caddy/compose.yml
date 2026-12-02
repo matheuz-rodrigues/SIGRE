@@ -1,0 +1,48 @@
+# Borda da VM: o único container com portas publicadas.
+#   sudo sigra-deploy infra <commit>   (ou, na primeira vez, provision/setup.sh)
+#
+# Cria as redes de borda de cada ambiente com sub-rede fixa. O Caddy fica no .2 de cada uma, e esse IP
+# vai em FORWARDED_ALLOW_IPS no .env do ambiente.
+name: sigra-edge
+
+services:
+  caddy:
+    image: caddy:2.11.7-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?defina ACME_EMAIL em /etc/sigra/edge.env}
+      SIGRA_DOMAIN: ${SIGRA_DOMAIN:-sigra.uepa.br}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      prod-edge:
+        ipv4_address: 172.30.10.2
+      hml-edge:
+        ipv4_address: 172.30.20.2
+    cpus: 0.5
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  prod-edge:
+    name: sigra-prod-edge
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  hml-edge:
+    name: sigra-hml-edge
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+
+volumes:
+  # Certificados e chaves do Let's Encrypt: não apagar (limite de emissão por domínio)
+  caddy_data:
+  caddy_config:

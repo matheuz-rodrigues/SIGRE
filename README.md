@@ -31,12 +31,10 @@ docker compose up --build -d
 ```
 - **Acesso**: [http://localhost:8080](http://localhost:8080) (Ou a porta definida em `FRONTEND_PORT` no `.env`)
 
-#### 🚀 Produção (Build otimizado)
-Simula o ambiente final. O frontend é servido via Nginx e o backend roda sem hot-reload.
-```bash
-docker compose -f docker-compose.prod.yml up --build -d
-```
-- **Acesso**: [http://localhost:8080](http://localhost:8080) (Conforme definido no `.env`)
+#### 🚀 Produção e homologação
+Rodam no Data Center da UEPA, com imagens publicadas no GHCR pelo workflow `Build`. A configuração
+(Caddy, Compose, observabilidade, backup) e o runbook de deploy ficam em
+[`deploy/datacenter/`](deploy/datacenter/README.md).
 
 ---
 
@@ -44,10 +42,8 @@ docker compose -f docker-compose.prod.yml up --build -d
 
 Para facilitar o dia a dia, você pode usar o `make`:
 
--   `make dev`: Sobe o ambiente de desenvolvimento (para automaticamente o de produção).
--   `make prod`: Sobe o ambiente de produção (para automaticamente o de desenvolvimento).
+-   `make dev`: Sobe o ambiente de desenvolvimento.
 -   `make down-dev`: Para o ambiente dev.
--   `make down-prod`: Para o ambiente prod.
 -   `make logs-dev`: Acompanha os logs de desenvolvimento.
 -   `make clean`: Limpa volumes e imagens locais.
 -   `make help`: Lista todos os comandos disponíveis.
@@ -56,11 +52,7 @@ Para facilitar o dia a dia, você pode usar o `make`:
 
 #### Encerrar os serviços
 ```bash
-# Para Dev (Padrão)
 docker compose down
-
-# Para Prod
-docker compose -f docker-compose.prod.yml down
 ```
 
 ---

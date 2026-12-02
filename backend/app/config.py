@@ -36,6 +36,11 @@ class Settings(BaseSettings):
 	# cookies Secure em http://localhost (Chrome e Firefox aceitam).
 	COOKIE_SECURE: bool = True
 
+	# Path do cookie de refresh token: o caminho de /auth como o navegador o vê.
+	# Com a API num subdomínio próprio (api.sigra.uepa.br), fica /auth. Se um proxy publicar a API
+	# sob um prefixo (ex.: /api), usar /api/auth.
+	REFRESH_COOKIE_PATH: str = "/auth"
+
 	# Origens do front-end autorizadas (CORS e verificação de Origin no CSRF).
 	# Se vazio, usa FRONTEND_URL e FRONTEND_PUBLIC_URL.
 	CORS_ORIGINS: list[str] = []

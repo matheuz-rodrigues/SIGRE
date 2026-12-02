@@ -1,0 +1,104 @@
+# Aplicação SIGRA no Data Center: o mesmo arquivo serve prod e hml.
+#
+#   docker compose -p sigra-prod -f app/compose.yml \
+#     --env-file /srv/sigra/prod/.env --env-file /srv/sigra/prod/release.env up -d --wait
+#
+# Quem roda isso é o bin/sigra-deploy. O release.env traz SIGRA_ENV, SIGRA_ENV_FILE, API_IMAGE,
+# FRONT_IMAGE e SIGRA_COMMIT, e o .env traz as variáveis da aplicação (modelos em *.env.example).
+#
+# Regras deste arquivo:
+# - Nenhum serviço tem "ports": o Docker publica portas por fora do ufw. Só o Caddy (caddy/compose.yml)
+#   expõe 80 e 443, e chega à API e ao front pela rede de borda sigra-<env>-edge.
+# - Sem container_name, para os projetos sigra-prod e sigra-hml conviverem na mesma VM.
+# - O banco fica só na rede internal (sem saída e sem acesso do Caddy).
+
+services:
+  db:
+    image: postgres:15.18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
+      POSTGRES_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      TZ: America/Belem
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    cpus: ${DB_CPUS:-0}
+    mem_limit: ${DB_MEM_LIMIT:-0}
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    image: ${API_IMAGE:?release.env sem API_IMAGE}
+    restart: unless-stopped
+    env_file:
+      - ${SIGRA_ENV_FILE:?release.env sem SIGRA_ENV_FILE}
+    environment:
+      ENV: production
+      HOST: 0.0.0.0
+      PORT: "8000"
+    volumes:
+      # Em hml guarda o bundle de CAs com o certificado do Mailpit (SSL_CERT_FILE); em prod fica vazio
+      - /srv/sigra/${SIGRA_ENV}/certs:/run/sigra:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      internal:
+      edge:
+        aliases:
+          - sigra-${SIGRA_ENV}-api
+    healthcheck:
+      # A imagem slim não tem curl. start_period cobre as migrations do init.sh (scripts/prepare_db.py)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    cpus: ${API_CPUS:-0}
+    mem_limit: ${API_MEM_LIMIT:-0}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  front:
+    image: ${FRONT_IMAGE:?release.env sem FRONT_IMAGE}
+    restart: unless-stopped
+    environment:
+      API_ORIGIN: ${API_ORIGIN:?defina API_ORIGIN no .env}
+      CSP_HEADER_NAME: ${CSP_HEADER_NAME:-Content-Security-Policy-Report-Only}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      edge:
+        aliases:
+          - sigra-${SIGRA_ENV}-front
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    cpus: ${FRONT_CPUS:-0}
+    mem_limit: ${FRONT_MEM_LIMIT:-0}
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  internal:
+    internal: true
+  edge:
+    # Criada pelo caddy/compose.yml, com o Caddy num IP fixo (FORWARDED_ALLOW_IPS)
+    name: sigra-${SIGRA_ENV:?release.env sem SIGRA_ENV}-edge
+    external: true
+
+volumes:
+  pg_data:
