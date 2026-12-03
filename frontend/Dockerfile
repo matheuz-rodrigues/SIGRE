@@ -14,8 +14,8 @@ ENV VITE_API_URL=$VITE_API_URL \
 RUN npm run build
 
 # Stage 2: Serve
-# 1.30.6: correção de segurança do nginx (CVE-2026-15176 e outras), exceção à regra de duas semanas
-FROM nginx:1.30.6-alpine
+# 1.30.7: correção de segurança do nginx (CVE-2026-113425, CVE-2026-123007 e outras), barradas pelo Trivy no Build
+FROM nginx:1.30.7-alpine
 # A imagem base é fixada por versão; as correções de segurança do Alpine entram a cada build
 RUN apk upgrade --no-cache
 # Defaults do template de cabeçalhos (sobrescreva no docker-compose)
